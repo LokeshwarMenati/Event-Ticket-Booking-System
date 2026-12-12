@@ -2,6 +2,10 @@
 
 Eventora is a full-stack Event Discovery and Ticket Booking System built with **Node.js, TypeScript, Express, Prisma ORM, PostgreSQL, React, Vite, and Tailwind CSS**, following strict **Test-Driven Development (Red-Green-Refactor)** and clean layered architecture.
 
+### Live Deployed Application (Vercel + Neon PostgreSQL)
+- **Live Frontend:** https://eventora-platform-pied.vercel.app
+- **Live Backend API:** https://eventora-api-livid.vercel.app/api/health
+
 ---
 
 ## Architecture

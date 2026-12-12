@@ -16,9 +16,29 @@ import { authenticate } from './middleware/auth';
 
 const app = express();
 
+const allowedOrigins = env.corsOrigin
+  .split(',')
+  .map((o) => o.trim())
+  .filter(Boolean);
+
 app.use(helmet());
-app.use(cors({ origin: env.corsOrigin, credentials: true }));
+app.use(
+  cors({
+    origin: (origin, callback) => {
+      if (!origin || allowedOrigins.includes(origin)) {
+        callback(null, true);
+        return;
+      }
+      callback(new Error('Not allowed by CORS'));
+    },
+    credentials: true,
+  })
+);
 app.use(express.json());
+
+app.get('/', (_req, res) => {
+  res.status(200).json({ name: 'Eventora API', status: 'ok', health: '/api/health' });
+});
 
 app.get('/api/health', async (_req, res, next) => {
   try {

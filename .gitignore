@@ -15,8 +15,9 @@ build/
 coverage/
 */coverage/
 
-# Neon local link metadata
+# Neon & Vercel local link metadata
 .neon
+.vercel
 
 # Logs & OS files
 *.log
