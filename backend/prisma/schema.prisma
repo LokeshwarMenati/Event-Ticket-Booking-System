@@ -1,0 +1,175 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+enum Role {
+  USER
+  ADMIN
+}
+
+enum EventCategory {
+  MOVIE
+  CONCERT
+  CONFERENCE
+  SPORTS
+  THEATRE
+  WORKSHOP
+  FESTIVAL
+  OTHER
+}
+
+enum BookingStatus {
+  CONFIRMED
+  CANCELLED
+}
+
+enum NotificationType {
+  BOOKING_CONFIRMED
+  BOOKING_CANCELLED
+  EVENT_UPDATED
+  TICKET_AVAILABLE
+  OFFER_PROMOTION
+}
+
+model User {
+  id           String   @id @default(uuid())
+  name         String
+  email        String   @unique
+  passwordHash String   @map("password_hash")
+  role         Role     @default(USER)
+  createdAt    DateTime @default(now()) @map("created_at")
+  updatedAt    DateTime @updatedAt @map("updated_at")
+
+  bookings      Booking[]
+  notifications Notification[]
+  subscriptions EventSubscription[]
+  wishlists     Wishlist[]
+
+  @@map("users")
+}
+
+model Event {
+  id                  String        @id @default(uuid())
+  eventCode           String        @unique @map("event_code")
+  name                String
+  description         String?
+  venue               String
+  category            EventCategory
+  dateTime            DateTime      @map("date_time")
+  ticketPrice         Decimal       @map("ticket_price") @db.Decimal(10, 2)
+  availableSeats      Int           @map("available_seats")
+  totalSeats          Int           @map("total_seats")
+  imageUrl            String?       @map("image_url")
+  availabilityVersion Int           @default(1) @map("availability_version")
+  createdAt           DateTime      @default(now()) @map("created_at")
+  updatedAt           DateTime      @updatedAt @map("updated_at")
+
+  bookings      Booking[]
+  offers        Offer[]
+  subscriptions EventSubscription[]
+  wishlists     Wishlist[]
+
+  @@index([dateTime])
+  @@index([category, dateTime])
+  @@index([venue])
+  @@map("events")
+}
+
+model Offer {
+  id              String   @id @default(uuid())
+  code            String   @unique
+  title           String
+  description     String?
+  discountPercent Int      @map("discount_percent")
+  eventId         String?  @map("event_id")
+  startsAt        DateTime @map("starts_at")
+  endsAt          DateTime @map("ends_at")
+  isActive        Boolean  @default(true) @map("is_active")
+  createdAt       DateTime @default(now()) @map("created_at")
+  updatedAt       DateTime @updatedAt @map("updated_at")
+
+  event    Event?    @relation(fields: [eventId], references: [id], onDelete: Cascade)
+  bookings Booking[]
+
+  @@index([eventId, isActive, startsAt, endsAt])
+  @@map("offers")
+}
+
+model Booking {
+  id                      String        @id @default(uuid())
+  bookingReference        String        @unique @map("booking_reference")
+  userId                  String        @map("user_id")
+  eventId                 String        @map("event_id")
+  offerId                 String?       @map("offer_id")
+  tickets                 Int
+  seatNumbers             String[]      @default([]) @map("seat_numbers")
+  attendeeName            String?       @map("attendee_name")
+  attendeeEmail           String?       @map("attendee_email")
+  attendeePhone           String?       @map("attendee_phone")
+  unitPriceSnapshot       Decimal       @map("unit_price_snapshot") @db.Decimal(10, 2)
+  discountPercentSnapshot Int           @default(0) @map("discount_percent_snapshot")
+  totalPrice              Decimal       @map("total_price") @db.Decimal(10, 2)
+  status                  BookingStatus @default(CONFIRMED)
+  bookedAt                DateTime      @default(now()) @map("booked_at")
+  cancelledAt             DateTime?     @map("cancelled_at")
+
+  user  User   @relation(fields: [userId], references: [id], onDelete: Cascade)
+  event Event  @relation(fields: [eventId], references: [id], onDelete: Restrict)
+  offer Offer? @relation(fields: [offerId], references: [id], onDelete: SetNull)
+
+  @@index([userId, bookedAt])
+  @@index([eventId])
+  @@map("bookings")
+}
+
+model Notification {
+  id        String           @id @default(uuid())
+  userId    String           @map("user_id")
+  type      NotificationType
+  title     String
+  message   String
+  linkUrl   String?          @map("link_url")
+  isRead    Boolean          @default(false) @map("is_read")
+  eventId   String?          @map("event_id")
+  dedupeKey String?          @map("dedupe_key")
+  createdAt DateTime         @default(now()) @map("created_at")
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, dedupeKey])
+  @@index([userId, isRead, createdAt])
+  @@map("notifications")
+}
+
+model EventSubscription {
+  id                  String   @id @default(uuid())
+  userId              String   @map("user_id")
+  eventId             String   @map("event_id")
+  active              Boolean  @default(true)
+  lastNotifiedVersion Int?     @map("last_notified_version")
+  createdAt           DateTime @default(now()) @map("created_at")
+
+  user  User  @relation(fields: [userId], references: [id], onDelete: Cascade)
+  event Event @relation(fields: [eventId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, eventId])
+  @@map("event_subscriptions")
+}
+
+model Wishlist {
+  id        String   @id @default(uuid())
+  userId    String   @map("user_id")
+  eventId   String   @map("event_id")
+  createdAt DateTime @default(now()) @map("created_at")
+
+  user  User  @relation(fields: [userId], references: [id], onDelete: Cascade)
+  event Event @relation(fields: [eventId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, eventId])
+  @@map("wishlists")
+}
