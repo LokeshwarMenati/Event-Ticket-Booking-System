@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useState } from 'react';
-import { Edit2, Plus, PlusCircle, Trash2 } from 'lucide-react';
-import { ApiClientError, eventsApi } from '../api/client';
+import { Building2, Edit2, Plus, PlusCircle, Trash2 } from 'lucide-react';
+import { ApiClientError, eventsApi, venuesApi } from '../api/client';
 import { useToast } from '../context/ToastContext';
-import { EventCategory, EventItem } from '../types';
+import { EventCategory, EventItem, Venue } from '../types';
 import { formatCurrency, formatDateTime, toLocalDateTimeInput } from '../utils/format';
 
 const CATEGORIES: EventCategory[] = [
@@ -21,6 +21,7 @@ const emptyForm = {
   name: '',
   description: '',
   venue: '',
+  venueId: '',
   category: 'CONCERT' as EventCategory,
   dateTime: '',
   ticketPrice: '500',
@@ -28,19 +29,32 @@ const emptyForm = {
   imageUrl: '',
 };
 
+const emptyVenueForm = {
+  name: '',
+  city: '',
+  address: '',
+  totalCapacity: '200',
+};
+
 export function AdminEventsPage() {
   const [events, setEvents] = useState<EventItem[]>([]);
+  const [venues, setVenues] = useState<Venue[]>([]);
   const [loading, setLoading] = useState(true);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [form, setForm] = useState(emptyForm);
+  const [venueForm, setVenueForm] = useState(emptyVenueForm);
   const [seatInputs, setSeatInputs] = useState<Record<string, string>>({});
   const { showToast } = useToast();
 
   const loadEvents = useCallback(async () => {
     setLoading(true);
     try {
-      const res = await eventsApi.listAllAdmin();
-      setEvents(res.events);
+      const [evRes, venueRes] = await Promise.all([
+        eventsApi.listAllAdmin(),
+        venuesApi.list().catch(() => ({ venues: [] as Venue[] })),
+      ]);
+      setEvents(evRes.events);
+      setVenues(venueRes.venues);
     } catch (err) {
       showToast(
         err instanceof ApiClientError ? err.message : 'Failed to load events.',
@@ -63,6 +77,7 @@ export function AdminEventsPage() {
         name: form.name,
         description: form.description || undefined,
         venue: form.venue,
+        ...(form.venueId ? { venueId: form.venueId } : {}),
         category: form.category,
         dateTime: new Date(form.dateTime).toISOString(),
         ticketPrice: Number(form.ticketPrice),
@@ -94,12 +109,33 @@ export function AdminEventsPage() {
       name: ev.name,
       description: ev.description ?? '',
       venue: ev.venue,
+      venueId: ev.venueId ?? '',
       category: ev.category,
       dateTime: toLocalDateTimeInput(ev.dateTime),
       ticketPrice: String(ev.ticketPrice),
       availableSeats: String(ev.availableSeats),
       imageUrl: ev.imageUrl ?? '',
     });
+  };
+
+  const handleCreateVenue = async (e: React.FormEvent) => {
+    e.preventDefault();
+    try {
+      await venuesApi.create({
+        name: venueForm.name,
+        city: venueForm.city,
+        address: venueForm.address || undefined,
+        totalCapacity: Number(venueForm.totalCapacity),
+      });
+      setVenueForm(emptyVenueForm);
+      showToast('Venue added!', 'success');
+      await loadEvents();
+    } catch (err) {
+      showToast(
+        err instanceof ApiClientError ? err.message : 'Failed to create venue.',
+        'error'
+      );
+    }
   };
 
   const handleDelete = async (id: string) => {
@@ -138,17 +174,83 @@ export function AdminEventsPage() {
     <div className="space-y-8 pb-12">
       <div>
         <h1 className="font-display text-3xl font-bold text-white">
-          Event Management
+          Event &amp; Venue Management
         </h1>
         <p className="text-sm text-slate-400 mt-1">
-          Create, update, delete events, or add seats to existing events.
+          Register normalized venues and create, update, or add seats to events.
         </p>
       </div>
+
+      <form
+        onSubmit={handleCreateVenue}
+        className="rounded-2xl border border-slate-800 bg-slate-900/60 p-5 space-y-3"
+      >
+        <div className="flex items-center justify-between">
+          <h2 className="font-display text-base font-bold text-white flex items-center gap-2">
+            <Building2 className="w-4 h-4 text-indigo-400" /> Normalized Venues ({venues.length})
+          </h2>
+        </div>
+        <div className="grid sm:grid-cols-2 lg:grid-cols-4 gap-3">
+          <input
+            type="text"
+            value={venueForm.name}
+            onChange={(e) => setVenueForm({ ...venueForm, name: e.target.value })}
+            placeholder="Venue Name (e.g. AMB Cinemas)"
+            className="rounded-xl border border-slate-700 bg-slate-950 px-3 py-2 text-xs text-white"
+            required
+          />
+          <input
+            type="text"
+            value={venueForm.city}
+            onChange={(e) => setVenueForm({ ...venueForm, city: e.target.value })}
+            placeholder="City (e.g. Hyderabad)"
+            className="rounded-xl border border-slate-700 bg-slate-950 px-3 py-2 text-xs text-white"
+            required
+          />
+          <input
+            type="number"
+            min={1}
+            value={venueForm.totalCapacity}
+            onChange={(e) => setVenueForm({ ...venueForm, totalCapacity: e.target.value })}
+            placeholder="Capacity"
+            className="rounded-xl border border-slate-700 bg-slate-950 px-3 py-2 text-xs text-white"
+            required
+          />
+          <button
+            type="submit"
+            className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-xs font-semibold text-white inline-flex items-center justify-center gap-1.5"
+          >
+            <Plus className="w-3.5 h-3.5" /> Add Venue
+          </button>
+        </div>
+      </form>
 
       <form
         onSubmit={handleSubmit}
         className="rounded-2xl border border-slate-800 bg-slate-900/75 p-6 grid sm:grid-cols-2 lg:grid-cols-3 gap-4"
       >
+        {venues.length > 0 && (
+          <select
+            value={form.venueId}
+            onChange={(e) => {
+              const selected = venues.find((v) => v.id === e.target.value);
+              setForm({
+                ...form,
+                venueId: e.target.value,
+                ...(selected ? { venue: `${selected.name}, ${selected.city}` } : {}),
+              });
+            }}
+            aria-label="Select normalized venue"
+            className="sm:col-span-2 lg:col-span-3 rounded-xl border border-slate-700 bg-slate-950 px-3.5 py-2.5 text-sm text-white"
+          >
+            <option value="">Optional: Link to a registered Venue...</option>
+            {venues.map((v) => (
+              <option key={v.id} value={v.id}>
+                {v.name} — {v.city} (Capacity {v.totalCapacity})
+              </option>
+            ))}
+          </select>
+        )}
         <input
           type="text"
           value={form.eventCode}
@@ -217,10 +319,10 @@ export function AdminEventsPage() {
           />
         </div>
         <input
-          type="url"
+          type="text"
           value={form.imageUrl}
           onChange={(e) => setForm({ ...form, imageUrl: e.target.value })}
-          placeholder="Image URL (optional)"
+          placeholder="Image URL or /posters/... path (optional)"
           className="sm:col-span-2 lg:col-span-3 rounded-xl border border-slate-700 bg-slate-950 px-3.5 py-2.5 text-sm text-white"
         />
         <textarea

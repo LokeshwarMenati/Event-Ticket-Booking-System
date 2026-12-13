@@ -1,4 +1,4 @@
-import { Prisma } from '@prisma/client';
+import { BookingStatus, Prisma, SeatStatus, TicketStatus } from '@prisma/client';
 import { prisma } from '../config/prisma';
 import {
   BadRequestError,
@@ -6,22 +6,22 @@ import {
   ForbiddenError,
   NotFoundError,
 } from '../errors/AppError';
-import { generateBookingReference } from '../utils/bookingReference';
+import { assertValidBookingTransition } from '../domain/bookingStateMachine';
 import { BookTicketsInput } from '../validators/booking.validator';
+import { auditService } from './audit.service';
+import {
+  calculateDiscountedTotal,
+  createBookingWithTicketsInTx,
+  ensureSeatsExistInTx,
+} from './bookingCore.helper';
 import { emailService } from './email.service';
+import { computeRequestHash, idempotencyService } from './idempotency.service';
+import { paymentService } from './payment.service';
+import { seatHoldService } from './seatHold.service';
+import { broadcastEventSeatSnapshot, realtimeEmitter } from '../infrastructure/realtime/socket';
+import { bookingOutcomeTotal } from '../infrastructure/observability/metrics';
 
-export function calculateDiscountedTotal(
-  unitPrice: Prisma.Decimal,
-  tickets: number,
-  discountPercent: number
-): Prisma.Decimal {
-  const gross = unitPrice.mul(tickets);
-  if (discountPercent <= 0) {
-    return gross.toDecimalPlaces(2);
-  }
-  const multiplier = new Prisma.Decimal(100 - discountPercent).div(100);
-  return gross.mul(multiplier).toDecimalPlaces(2);
-}
+export { calculateDiscountedTotal };
 
 async function notifyRestockSubscribers(
   tx: Prisma.TransactionClient,
@@ -64,8 +64,31 @@ async function notifyRestockSubscribers(
 }
 
 export const bookingService = {
-  async bookTickets(userId: string, eventId: string, input: BookTicketsInput) {
-    return prisma.$transaction(async (tx) => {
+  async bookTickets(
+    userId: string,
+    eventId: string,
+    input: BookTicketsInput,
+    idempotencyKey?: string
+  ) {
+    const scope = `BOOK_EVENT:${eventId}`;
+    const requestHash = computeRequestHash({ eventId, ...input });
+
+    if (idempotencyKey) {
+      const cached = await idempotencyService.findExisting(
+        userId,
+        scope,
+        idempotencyKey,
+        requestHash
+      );
+      if (cached && cached.responseBody && typeof cached.responseBody === 'object') {
+        const body = cached.responseBody as { booking?: unknown };
+        if (body.booking) return body.booking;
+      }
+    }
+
+    await seatHoldService.expireStaleHolds(eventId);
+
+    const createdBooking = await prisma.$transaction(async (tx) => {
       const now = new Date();
 
       // Atomic conditional decrement prevents overbooking under concurrent requests.
@@ -98,45 +121,11 @@ export const bookingService = {
         );
       }
 
-      let appliedOfferId: string | null = null;
-      let discountPercent = 0;
-
-      if (input.offerId || input.offerCode) {
-        const offer = await tx.offer.findFirst({
-          where: input.offerId
-            ? { id: input.offerId }
-            : { code: input.offerCode!.toUpperCase() },
-        });
-
-        if (!offer) {
-          throw new NotFoundError('Offer not found.', 'OFFER_NOT_FOUND');
-        }
-        if (!offer.isActive || offer.startsAt > now || offer.endsAt < now) {
-          throw new BadRequestError(
-            'OFFER_NOT_ELIGIBLE',
-            'This offer is inactive or outside its valid date range.'
-          );
-        }
-        if (offer.eventId && offer.eventId !== eventId) {
-          throw new BadRequestError(
-            'OFFER_NOT_ELIGIBLE',
-            'This offer does not apply to the selected event.'
-          );
-        }
-
-        appliedOfferId = offer.id;
-        discountPercent = offer.discountPercent;
-      }
-
-      const totalPrice = calculateDiscountedTotal(
-        event.ticketPrice,
-        input.tickets,
-        discountPercent
-      );
-
       const seatNumbers = input.seatNumbers
         ? Array.from(new Set(input.seatNumbers.map((s) => s.trim().toUpperCase())))
         : [];
+
+      let claimedSeats: Array<{ id: string; label: string }> = [];
 
       if (seatNumbers.length > 0) {
         if (seatNumbers.length !== input.tickets) {
@@ -149,7 +138,7 @@ export const bookingService = {
         const taken = await tx.booking.findMany({
           where: {
             eventId,
-            status: 'CONFIRMED',
+            status: { in: ['CONFIRMED', 'PAYMENT_PENDING', 'RESERVED'] },
             seatNumbers: { hasSome: seatNumbers },
           },
           select: { seatNumbers: true },
@@ -163,52 +152,76 @@ export const bookingService = {
             `Seat(s) ${conflicts.join(', ')} are already booked. Please choose other seats.`
           );
         }
+
+        const seatRows = await ensureSeatsExistInTx(tx, eventId, seatNumbers);
+        const claimed = await tx.seat.updateMany({
+          where: {
+            id: { in: seatRows.map((s) => s.id) },
+            status: SeatStatus.AVAILABLE,
+          },
+          data: { status: SeatStatus.BOOKED },
+        });
+
+        if (claimed.count !== seatNumbers.length) {
+          throw new ConflictError(
+            'SEAT_ALREADY_TAKEN',
+            'One or more selected seats are currently held or booked. Please choose other seats.'
+          );
+        }
+
+        claimedSeats = seatRows.map((s) => ({ id: s.id, label: s.label }));
       }
 
-      const user = await tx.user.findUnique({
-        where: { id: userId },
-        select: { name: true, email: true },
+      const booking = await createBookingWithTicketsInTx(tx, {
+        userId,
+        event: {
+          id: event.id,
+          name: event.name,
+          ticketPrice: event.ticketPrice,
+        },
+        tickets: input.tickets,
+        seats: claimedSeats,
+        seatLabelsFallback: seatNumbers,
+        offerId: input.offerId,
+        offerCode: input.offerCode,
+        attendeeName: input.attendeeName,
+        attendeeEmail: input.attendeeEmail,
+        attendeePhone: input.attendeePhone,
+        now,
       });
 
-      const booking = await tx.booking.create({
-        data: {
-          bookingReference: generateBookingReference(),
+      await auditService.log(
+        {
           userId,
-          eventId,
-          offerId: appliedOfferId,
-          tickets: input.tickets,
-          seatNumbers,
-          attendeeName: input.attendeeName ?? user?.name ?? null,
-          attendeeEmail: input.attendeeEmail ?? user?.email ?? null,
-          attendeePhone: input.attendeePhone || null,
-          unitPriceSnapshot: event.ticketPrice,
-          discountPercentSnapshot: discountPercent,
-          totalPrice,
-          status: 'CONFIRMED',
+          action: 'BOOKING_CREATED',
+          resourceType: 'Booking',
+          resourceId: booking.id,
+          metadata: { eventId, tickets: input.tickets, seatNumbers },
         },
-        include: {
-          event: true,
-          offer: true,
-        },
-      });
+        tx
+      );
 
-      await tx.notification.create({
-        data: {
+      if (idempotencyKey) {
+        await idempotencyService.saveInTx(tx, {
           userId,
-          type: 'BOOKING_CONFIRMED',
-          title: 'Booking Confirmed',
-          message: `Confirmed ${input.tickets} ticket(s) for "${event.name}" (Ref: ${booking.bookingReference}).`,
-          linkUrl: '/bookings',
-          eventId,
-        },
-      });
+          scope,
+          key: idempotencyKey,
+          requestHash,
+          statusCode: 201,
+          responseBody: { booking },
+        });
+      }
 
       return booking;
     }, { timeout: 20000, maxWait: 10000 });
+    void broadcastEventSeatSnapshot(eventId);
+    realtimeEmitter.emitUserNotification(userId, { type: 'BOOKING_CONFIRMED' });
+    bookingOutcomeTotal.inc({ outcome: 'confirmed' });
+    return createdBooking;
   },
 
   async addSeats(eventId: string, seats: number) {
-    return prisma.$transaction(async (tx) => {
+    const updatedEvent = await prisma.$transaction(async (tx) => {
       const existing = await tx.event.findUnique({ where: { id: eventId } });
       if (!existing) {
         throw new NotFoundError('Event not found.', 'EVENT_NOT_FOUND');
@@ -235,6 +248,8 @@ export const bookingService = {
 
       return updated;
     });
+    void broadcastEventSeatSnapshot(eventId);
+    return updatedEvent;
   },
 
   async getMyBookings(userId: string) {
@@ -249,10 +264,10 @@ export const bookingService = {
   },
 
   async cancelBooking(userId: string, bookingId: string) {
-    return prisma.$transaction(async (tx) => {
+    const cancelledBooking = await prisma.$transaction(async (tx) => {
       const booking = await tx.booking.findUnique({
         where: { id: bookingId },
-        include: { event: true },
+        include: { event: true, payment: true },
       });
 
       if (!booking) {
@@ -271,15 +286,27 @@ export const bookingService = {
         );
       }
 
+      if (booking.status === BookingStatus.CANCELLED || booking.status === BookingStatus.REFUNDED) {
+        throw new ConflictError(
+          'ALREADY_CANCELLED',
+          'This booking has already been cancelled.'
+        );
+      }
+
+      const isPaidCaptured = booking.payment?.status === 'CAPTURED';
+      const targetStatus = isPaidCaptured ? BookingStatus.REFUNDED : BookingStatus.CANCELLED;
+
+      assertValidBookingTransition(booking.status, targetStatus);
+
       // Atomic conditional status transition prevents double-cancellation seat inflation.
       const cancelled = await tx.booking.updateMany({
         where: {
           id: bookingId,
           userId,
-          status: 'CONFIRMED',
+          status: { in: [BookingStatus.CONFIRMED, BookingStatus.RESERVED, BookingStatus.PAYMENT_PENDING] },
         },
         data: {
-          status: 'CANCELLED',
+          status: targetStatus,
           cancelledAt: now,
         },
       });
@@ -290,6 +317,61 @@ export const bookingService = {
           'This booking has already been cancelled.'
         );
       }
+
+      if (isPaidCaptured && booking.payment) {
+        await paymentService.processRefundInTx(
+          tx,
+          booking.payment.id,
+          booking.id,
+          booking.payment.amount,
+          userId
+        );
+      }
+
+      const bookingItems = await tx.bookingItem.findMany({
+        where: { bookingId, isActive: true },
+        select: { seatId: true },
+      });
+
+      await tx.bookingItem.updateMany({
+        where: { bookingId, isActive: true },
+        data: { isActive: false },
+      });
+
+      await tx.ticket.updateMany({
+        where: { bookingId, status: TicketStatus.VALID },
+        data: { status: TicketStatus.CANCELLED, cancelledAt: now },
+      });
+
+      const seatIds = bookingItems
+        .map((i) => i.seatId)
+        .filter((sid): sid is string => Boolean(sid));
+      if (seatIds.length > 0) {
+        await tx.seat.updateMany({
+          where: { id: { in: seatIds }, status: SeatStatus.BOOKED },
+          data: { status: SeatStatus.AVAILABLE },
+        });
+      } else if (booking.seatNumbers.length > 0) {
+        await tx.seat.updateMany({
+          where: {
+            eventId: booking.eventId,
+            label: { in: booking.seatNumbers },
+            status: SeatStatus.BOOKED,
+          },
+          data: { status: SeatStatus.AVAILABLE },
+        });
+      }
+
+      await auditService.log(
+        {
+          userId,
+          action: 'BOOKING_CANCELLED',
+          resourceType: 'Booking',
+          resourceId: bookingId,
+          metadata: { eventId: booking.eventId, restoredTickets: booking.tickets },
+        },
+        tx
+      );
 
       const wasSoldOut = booking.event.availableSeats === 0;
       const updatedEvent = await tx.event.update({
@@ -325,6 +407,12 @@ export const bookingService = {
         include: { event: true, offer: true },
       });
     }, { timeout: 20000, maxWait: 10000 });
+    if (cancelledBooking) {
+      void broadcastEventSeatSnapshot(cancelledBooking.eventId);
+      realtimeEmitter.emitUserNotification(userId, { type: 'BOOKING_CANCELLED' });
+      bookingOutcomeTotal.inc({ outcome: 'cancelled' });
+    }
+    return cancelledBooking;
   },
 
   async emailBookingTicket(userId: string, bookingId: string) {

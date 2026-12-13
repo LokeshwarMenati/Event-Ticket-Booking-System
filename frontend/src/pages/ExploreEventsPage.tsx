@@ -20,10 +20,34 @@ const CATEGORIES: EventCategory[] = [
   'OTHER',
 ];
 
-const CITIES = ['Mumbai', 'Bengaluru', 'Hyderabad', 'New Delhi', 'Chennai', 'Goa', 'Pune'];
+const CITIES = [
+  'Mumbai',
+  'Bengaluru',
+  'Hyderabad',
+  'New Delhi',
+  'Chennai',
+  'Kochi',
+  'Pune',
+  'Goa',
+  'Kolkata',
+  'Ahmedabad',
+];
+
+const TOPIC_FILTERS = ['Cricket', 'Movie', 'Concert', 'Comedy', 'Summit', 'Workshop', 'Festival'];
+
+const CINEMA_FILTERS = [
+  'Tollywood',
+  'Bollywood',
+  'Kollywood',
+  'Mollywood',
+  'Sandalwood',
+  'Pan-India',
+  'Now Showing',
+  'Upcoming',
+];
 
 export function ExploreEventsPage() {
-  const [searchParams] = useSearchParams();
+  const [searchParams, setSearchParams] = useSearchParams();
   const initialCat = searchParams.get('category') || '';
   const initialVenue = searchParams.get('venue') || '';
   const [events, setEvents] = useState<EventItem[]>([]);
@@ -137,14 +161,27 @@ export function ExploreEventsPage() {
   }, [name, venue]);
 
   const handleCityPill = async (city: string) => {
+    const cityNamesLower = CITIES.map((c) => c.toLowerCase()).concat(['delhi']);
+    const nextName = cityNamesLower.includes(name.trim().toLowerCase()) ? '' : name;
+    if (nextName !== name) {
+      setName(nextName);
+    }
     setVenue(city);
-    await runSearch({ venue: city });
+    await runSearch({ venue: city, name: nextName });
   };
 
   const handleQuickTopic = async (keyword: string) => {
-    setName(keyword);
+    const nextName = name.toLowerCase() === keyword.toLowerCase() ? '' : keyword;
+    setName(nextName);
     setCategory('');
-    await runSearch({ category: '', name: keyword });
+    await runSearch({ category: '', name: nextName });
+  };
+
+  const handleCinemaFilter = async (industry: string) => {
+    const nextName = name.toLowerCase() === industry.toLowerCase() ? '' : industry;
+    setName(nextName);
+    setCategory('MOVIE');
+    await runSearch({ category: 'MOVIE', name: nextName });
   };
 
   const handleSearch = async (e: React.FormEvent) => {
@@ -157,7 +194,7 @@ export function ExploreEventsPage() {
     await runSearch({ category: cat });
   };
 
-  const handleReset = () => {
+  const handleReset = async () => {
     setName('');
     setVenue('');
     setCategory('');
@@ -167,7 +204,21 @@ export function ExploreEventsPage() {
     setEndDate('');
     setAvailableOnly(false);
     setSortBy('date_asc');
-    loadInitial();
+    if (searchParams.toString()) {
+      setSearchParams({});
+    }
+    setLoading(true);
+    try {
+      const res = await eventsApi.listUpcoming();
+      setEvents(res.events);
+    } catch (err) {
+      showToast(
+        err instanceof ApiClientError ? err.message : 'Failed to reset events.',
+        'error'
+      );
+    } finally {
+      setLoading(false);
+    }
   };
 
   const handleToggleWishlist = async (eventId: string) => {
@@ -241,13 +292,18 @@ export function ExploreEventsPage() {
             {city}
           </button>
         ))}
+        {venue && (
+          <span className="ml-2 text-xs text-indigo-300 font-medium">
+            Showing {events.length} experience(s) in {venue}
+          </span>
+        )}
       </div>
 
       <div className="flex flex-wrap items-center gap-2">
         <span className="text-xs font-medium text-slate-400 mr-1">
           Trending in India:
         </span>
-        {['Cricket', 'Movie', 'Concert', 'Comedy', 'Mumbai', 'Bengaluru', 'Hyderabad', 'Delhi'].map(
+        {TOPIC_FILTERS.map(
           (topic) => (
             <button
               key={topic}
@@ -263,6 +319,26 @@ export function ExploreEventsPage() {
             </button>
           )
         )}
+      </div>
+
+      <div className="flex flex-wrap items-center gap-2">
+        <span className="text-xs font-medium text-amber-300 mr-1">
+          Indian Cinemas:
+        </span>
+        {CINEMA_FILTERS.map((industry) => (
+          <button
+            key={industry}
+            type="button"
+            onClick={() => handleCinemaFilter(industry)}
+            className={`px-3 py-1 rounded-full text-xs font-medium transition ${
+              category === 'MOVIE' && name.toLowerCase() === industry.toLowerCase()
+                ? 'bg-amber-500/20 border border-amber-500/50 text-amber-200'
+                : 'bg-slate-900/70 border border-slate-800 text-slate-300 hover:border-amber-500/40 hover:text-white'
+            }`}
+          >
+            {industry}
+          </button>
+        ))}
       </div>
 
       <form
@@ -416,13 +492,20 @@ export function ExploreEventsPage() {
           ))}
         </div>
       ) : events.length === 0 ? (
-        <div className="rounded-3xl border border-dashed border-slate-800 p-12 text-center space-y-2">
+        <div className="rounded-3xl border border-dashed border-slate-800 p-12 text-center space-y-3">
           <p className="font-display text-lg font-semibold text-white">
             No matching upcoming events
           </p>
           <p className="text-sm text-slate-400">
-            Try clearing your filters or checking back later.
+            Active filters did not match any upcoming event. Try resetting filters to view all cities and categories.
           </p>
+          <button
+            type="button"
+            onClick={handleReset}
+            className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-xs font-semibold text-white transition"
+          >
+            <RotateCcw className="w-3.5 h-3.5" /> Reset All Filters
+          </button>
         </div>
       ) : (
         <div className="grid sm:grid-cols-2 lg:grid-cols-3 gap-6">

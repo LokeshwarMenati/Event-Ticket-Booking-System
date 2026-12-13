@@ -1,28 +1,14 @@
-import { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
+import { useQuery } from '@tanstack/react-query';
 import { BarChart3, Calendar, IndianRupee, Plus, Tag, Ticket } from 'lucide-react';
-import { adminApi, ApiClientError } from '../api/client';
-import { useToast } from '../context/ToastContext';
-import { AdminStats } from '../types';
+import { adminApi } from '../api/client';
 import { formatCurrency, formatDateTime } from '../utils/format';
 
 export function AdminDashboardPage() {
-  const [stats, setStats] = useState<AdminStats | null>(null);
-  const [loading, setLoading] = useState(true);
-  const { showToast } = useToast();
-
-  useEffect(() => {
-    adminApi
-      .getStats()
-      .then((res) => setStats(res.stats))
-      .catch((err) => {
-        showToast(
-          err instanceof ApiClientError ? err.message : 'Failed to load stats.',
-          'error'
-        );
-      })
-      .finally(() => setLoading(false));
-  }, [showToast]);
+  const { data: stats, isLoading } = useQuery({
+    queryKey: ['admin', 'stats'],
+    queryFn: async () => (await adminApi.getStats()).stats,
+  });
 
   const categories = stats?.categoryBreakdown ?? [];
   const maxEvents = Math.max(1, ...categories.map((c) => c.events));
@@ -55,7 +41,7 @@ export function AdminDashboardPage() {
         </div>
       </div>
 
-      {loading || !stats ? (
+      {isLoading || !stats ? (
         <div className="grid sm:grid-cols-2 lg:grid-cols-4 gap-5">
           {[1, 2, 3, 4].map((i) => (
             <div

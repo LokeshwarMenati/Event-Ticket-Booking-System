@@ -4,10 +4,12 @@ import { bookingService } from '../services/booking.service';
 export const bookingController = {
   async book(req: Request, res: Response, next: NextFunction): Promise<void> {
     try {
+      const idempotencyKey = req.header('idempotency-key')?.trim() || undefined;
       const booking = await bookingService.bookTickets(
         req.user!.id,
         String(req.params.id),
-        req.body
+        req.body,
+        idempotencyKey
       );
       res.status(201).json({ booking });
     } catch (err) {

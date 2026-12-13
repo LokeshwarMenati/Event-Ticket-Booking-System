@@ -1,6 +1,7 @@
 import { prisma } from '../config/prisma';
 import { BadRequestError, ConflictError, NotFoundError } from '../errors/AppError';
 import { CreateOfferInput, UpdateOfferInput } from '../validators/offer.validator';
+import { outboxService } from './outbox.service';
 
 export const offerService = {
   async listActiveOffers() {
@@ -50,40 +51,34 @@ export const offerService = {
       }
     }
 
-    const offer = await prisma.offer.create({
-      data: {
-        code: input.code,
-        title: input.title,
-        description: input.description ?? null,
-        discountPercent: input.discountPercent,
-        eventId: input.eventId ?? null,
-        startsAt,
-        endsAt,
-        isActive: input.isActive ?? true,
-      },
-      include: {
-        event: { select: { id: true, name: true, eventCode: true } },
-      },
-    });
-
-    if (offer.isActive) {
-      const users = await prisma.user.findMany({
-        where: { role: 'USER' },
-        select: { id: true },
+    const offer = await prisma.$transaction(async (tx) => {
+      const created = await tx.offer.create({
+        data: {
+          code: input.code,
+          title: input.title,
+          description: input.description ?? null,
+          discountPercent: input.discountPercent,
+          eventId: input.eventId ?? null,
+          startsAt,
+          endsAt,
+          isActive: input.isActive ?? true,
+        },
+        include: {
+          event: { select: { id: true, name: true, eventCode: true } },
+        },
       });
-      if (users.length > 0) {
-        await prisma.notification.createMany({
-          data: users.map((u) => ({
-            userId: u.id,
-            type: 'OFFER_PROMOTION',
-            title: `New Offer: ${offer.discountPercent}% Off`,
-            message: `${offer.title} — Use code ${offer.code}.`,
-            linkUrl: offer.eventId ? `/events/${offer.eventId}` : '/events',
-            eventId: offer.eventId,
-          })),
+
+      if (created.isActive) {
+        await outboxService.enqueueInTx(tx, {
+          aggregateType: 'Offer',
+          aggregateId: created.id,
+          eventType: 'OFFER_PROMOTION_CREATED',
+          payload: { offerId: created.id },
         });
       }
-    }
+
+      return created;
+    });
 
     return offer;
   },

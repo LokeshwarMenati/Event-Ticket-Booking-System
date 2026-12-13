@@ -7,6 +7,7 @@ import {
   ReactNode,
 } from 'react';
 import { notificationsApi } from '../api/client';
+import { getRealtimeSocket } from '../infrastructure/socketClient';
 import { NotificationItem } from '../types';
 import { useAuth } from './AuthContext';
 
@@ -48,6 +49,20 @@ export function NotificationProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     refreshNotifications();
   }, [refreshNotifications]);
+
+  useEffect(() => {
+    if (!user) return;
+    const socket = getRealtimeSocket();
+    if (!socket) return;
+
+    const handleRealtimeNotification = () => {
+      void refreshNotifications();
+    };
+    socket.on('notification:created', handleRealtimeNotification);
+    return () => {
+      socket.off('notification:created', handleRealtimeNotification);
+    };
+  }, [user, refreshNotifications]);
 
   const markAsRead = useCallback(async (id: string) => {
     await notificationsApi.markRead(id);

@@ -105,7 +105,9 @@ export function EventDetailsPage() {
     );
   }
 
-  const soldOut = event.availableSeats <= 0;
+  const comingSoon = event.totalSeats === 0 && event.availableSeats <= 0;
+  const soldOut = !comingSoon && event.availableSeats <= 0;
+  const unavailableForBooking = comingSoon || soldOut;
   const past = isEventPast(event.dateTime);
 
   return (
@@ -119,11 +121,27 @@ export function EventDetailsPage() {
 
       <div className="rounded-3xl border border-slate-800 bg-slate-900/75 overflow-hidden shadow-2xl">
         {event.imageUrl && (
-          <img
-            src={event.imageUrl}
-            alt={event.name}
-            className="w-full h-64 sm:h-80 object-cover"
-          />
+          event.category === 'MOVIE' ? (
+            <div className="relative h-80 sm:h-96 overflow-hidden bg-slate-950">
+              <img
+                src={event.imageUrl}
+                alt=""
+                aria-hidden="true"
+                className="absolute inset-0 w-full h-full object-cover blur-2xl opacity-45 scale-110"
+              />
+              <img
+                src={event.imageUrl}
+                alt={event.name}
+                className="relative z-10 mx-auto h-full w-auto max-w-[85%] object-contain py-3 drop-shadow-2xl"
+              />
+            </div>
+          ) : (
+            <img
+              src={event.imageUrl}
+              alt={event.name}
+              className="w-full h-64 sm:h-80 object-cover"
+            />
+          )
         )}
 
         <div className="p-6 sm:p-8 space-y-6">
@@ -183,7 +201,11 @@ export function EventDetailsPage() {
                 <p className="text-xs text-slate-400">Price &amp; Seats</p>
                 <p className="text-sm font-semibold text-white">
                   {formatCurrency(event.ticketPrice)} ·{' '}
-                  {soldOut ? 'Sold Out' : `${event.availableSeats} left`}
+                  {comingSoon
+                    ? 'Tickets Not Released Yet'
+                    : soldOut
+                    ? 'Sold Out'
+                    : `${event.availableSeats} left`}
                 </p>
               </div>
             </div>
@@ -210,15 +232,21 @@ export function EventDetailsPage() {
           <div className="flex flex-wrap items-center gap-4 pt-2">
             <button
               type="button"
-              disabled={soldOut || past}
+              disabled={unavailableForBooking || past}
               onClick={() => setShowBookModal(true)}
               className="px-6 py-3 rounded-xl bg-indigo-600 hover:bg-indigo-500 disabled:bg-slate-800 disabled:text-slate-500 disabled:cursor-not-allowed font-semibold text-white inline-flex items-center gap-2 transition"
             >
               <Ticket className="w-4 h-4" />
-              {soldOut ? 'Sold Out' : past ? 'Event Started' : 'Book Tickets'}
+              {comingSoon
+                ? 'Tickets Releasing Soon'
+                : soldOut
+                ? 'Sold Out'
+                : past
+                ? 'Event Started'
+                : 'Book Tickets'}
             </button>
 
-            {soldOut && !past && (
+            {unavailableForBooking && !past && (
               <div className="flex flex-col sm:flex-row sm:items-center gap-3">
                 <button
                   type="button"
@@ -235,7 +263,10 @@ export function EventDetailsPage() {
                     </>
                   ) : (
                     <>
-                      <Bell className="w-4 h-4" /> Notify Me When Seats Open
+                      <Bell className="w-4 h-4" />{' '}
+                      {comingSoon
+                        ? 'Notify Me When Tickets Release'
+                        : 'Notify Me When Seats Open'}
                     </>
                   )}
                 </button>

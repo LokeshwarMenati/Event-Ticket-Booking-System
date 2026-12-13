@@ -36,8 +36,7 @@ const EXPERIENCE_CATEGORIES = [
     icon: Film,
     gradient: 'from-rose-500/20 to-orange-500/10 border-rose-500/30',
     iconColor: 'text-rose-400',
-    image:
-      'https://images.unsplash.com/photo-1489599849927-2ee91cede3ba?auto=format&fit=crop&w=800&q=80',
+    image: '/posters/king.jpg',
   },
   {
     title: 'Cricket & Stadiums',
@@ -45,8 +44,7 @@ const EXPERIENCE_CATEGORIES = [
     icon: Trophy,
     gradient: 'from-emerald-500/20 to-teal-500/10 border-emerald-500/30',
     iconColor: 'text-emerald-400',
-    image:
-      'https://images.unsplash.com/photo-1540747913346-19e32dc3e97e?auto=format&fit=crop&w=800&q=80',
+    image: '/banners/cricket-ind-aus.jpg',
   },
   {
     title: 'Concerts & Festivals',
@@ -54,8 +52,7 @@ const EXPERIENCE_CATEGORIES = [
     icon: Music,
     gradient: 'from-fuchsia-500/20 to-purple-500/10 border-fuchsia-500/30',
     iconColor: 'text-fuchsia-400',
-    image:
-      'https://images.unsplash.com/photo-1470229722913-7c0e2dbbafd3?auto=format&fit=crop&w=800&q=80',
+    image: '/banners/sunburn-goa.jpg',
   },
   {
     title: 'Theatre & Comedy',
@@ -63,8 +60,7 @@ const EXPERIENCE_CATEGORIES = [
     icon: Mic2,
     gradient: 'from-amber-500/20 to-yellow-500/10 border-amber-500/30',
     iconColor: 'text-amber-400',
-    image:
-      'https://images.unsplash.com/photo-1503095396549-807759245b35?auto=format&fit=crop&w=800&q=80',
+    image: '/banners/standup-comedy-gala.jpg',
   },
   {
     title: 'Tech & Summits',
@@ -72,8 +68,7 @@ const EXPERIENCE_CATEGORIES = [
     icon: Users,
     gradient: 'from-sky-500/20 to-indigo-500/10 border-sky-500/30',
     iconColor: 'text-sky-400',
-    image:
-      'https://images.unsplash.com/photo-1540575467063-178a50c2df87?auto=format&fit=crop&w=800&q=80',
+    image: '/banners/tech-ai-summit.jpg',
   },
   {
     title: 'Workshops & Camps',
@@ -81,8 +76,7 @@ const EXPERIENCE_CATEGORIES = [
     icon: Compass,
     gradient: 'from-cyan-500/20 to-blue-500/10 border-cyan-500/30',
     iconColor: 'text-cyan-400',
-    image:
-      'https://images.unsplash.com/photo-1515187029135-18ee286d815b?auto=format&fit=crop&w=800&q=80',
+    image: '/banners/stargazing-nandi-hills.jpg',
   },
 ];
 
@@ -150,11 +144,27 @@ export function HomePage() {
               className="absolute inset-0"
             >
               {activeSlide.imageUrl && (
-                <img
-                  src={activeSlide.imageUrl}
-                  alt={activeSlide.name}
-                  className="w-full h-full object-cover"
-                />
+                activeSlide.category === 'MOVIE' ? (
+                  <>
+                    <img
+                      src={activeSlide.imageUrl}
+                      alt=""
+                      aria-hidden="true"
+                      className="w-full h-full object-cover blur-2xl opacity-45 scale-110"
+                    />
+                    <img
+                      src={activeSlide.imageUrl}
+                      alt={activeSlide.name}
+                      className="absolute right-8 top-4 bottom-4 hidden md:block h-[90%] w-auto rounded-2xl object-contain shadow-2xl"
+                    />
+                  </>
+                ) : (
+                  <img
+                    src={activeSlide.imageUrl}
+                    alt={activeSlide.name}
+                    className="w-full h-full object-cover"
+                  />
+                )
               )}
               <div className="absolute inset-0 bg-gradient-to-t from-slate-950 via-slate-950/75 to-slate-950/30" />
             </motion.div>

@@ -2,6 +2,7 @@ import { Event, Prisma } from '@prisma/client';
 import { prisma } from '../config/prisma';
 import { BadRequestError, ConflictError, NotFoundError } from '../errors/AppError';
 import { eventRepository } from '../repositories/event.repository';
+import { seatHoldService } from './seatHold.service';
 import {
   CreateEventInput,
   SearchEventsInput,
@@ -23,6 +24,7 @@ export const eventService = {
       name: input.name,
       description: input.description ?? null,
       venue: input.venue,
+      ...(input.venueId ? { venueRef: { connect: { id: input.venueId } } } : {}),
       category: input.category,
       dateTime: new Date(input.dateTime),
       ticketPrice: new Prisma.Decimal(input.ticketPrice.toFixed(2)),
@@ -41,13 +43,15 @@ export const eventService = {
   },
 
   async getEventDetails(id: string, userId: string) {
+    await seatHoldService.expireStaleHolds(id);
+
     const event = await eventRepository.findByIdWithMeta(id, userId);
     if (!event) {
       throw new NotFoundError('Event not found', 'EVENT_NOT_FOUND');
     }
 
     const now = new Date();
-    const [globalOffers, confirmedSeatBookings] = await Promise.all([
+    const [globalOffers, confirmedSeatBookings, activeHoldItems] = await Promise.all([
       prisma.offer.findMany({
         where: {
           eventId: null,
@@ -58,18 +62,31 @@ export const eventService = {
         orderBy: { discountPercent: 'desc' },
       }),
       prisma.booking.findMany({
-        where: { eventId: id, status: 'CONFIRMED' },
+        where: {
+          eventId: id,
+          status: { in: ['CONFIRMED', 'RESERVED', 'PAYMENT_PENDING'] },
+        },
         select: { seatNumbers: true },
+      }),
+      prisma.seatHoldItem.findMany({
+        where: {
+          eventId: id,
+          isActive: true,
+          hold: { status: 'ACTIVE', expiresAt: { gt: now } },
+        },
+        select: { seatLabel: true },
       }),
     ]);
 
     const bookedSeats = confirmedSeatBookings.flatMap((b) => b.seatNumbers);
+    const heldSeats = Array.from(new Set(activeHoldItems.map((i) => i.seatLabel)));
 
     const { wishlists, subscriptions, offers, ...baseEvent } = event;
     return {
       ...baseEvent,
       activeOffers: [...offers, ...globalOffers],
       bookedSeats,
+      heldSeats,
       isWishlisted: wishlists.length > 0,
       isSubscribed: subscriptions.length > 0,
     };

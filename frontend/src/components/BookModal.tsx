@@ -9,8 +9,9 @@ import {
   Ticket,
   X,
 } from 'lucide-react';
-import { eventsApi, ApiClientError } from '../api/client';
-import { Booking, EventItem, Offer } from '../types';
+import { eventsApi, holdsApi, paymentsApi, ApiClientError } from '../api/client';
+import { getRealtimeSocket } from '../infrastructure/socketClient';
+import { Booking, EventItem, Offer, SeatHold } from '../types';
 import { formatCurrency } from '../utils/format';
 import { useAuth } from '../context/AuthContext';
 import { useToast } from '../context/ToastContext';
@@ -36,13 +37,22 @@ export function BookModal({
   const [step, setStep] = useState<1 | 2>(1);
   const [selectedSeats, setSelectedSeats] = useState<string[]>([]);
   const [bookedSeats, setBookedSeats] = useState<Set<string>>(
-    new Set(event.bookedSeats ?? [])
+    new Set([...(event.bookedSeats ?? []), ...(event.heldSeats ?? [])])
   );
+  const [activeHold, setActiveHold] = useState<SeatHold | null>(null);
+  const [secondsLeft, setSecondsLeft] = useState<number>(0);
+  const [idempotencyKey, setIdempotencyKey] = useState<string>('');
   const [tickets, setTickets] = useState(1);
   const [attendeeName, setAttendeeName] = useState(user?.name ?? '');
   const [attendeeEmail, setAttendeeEmail] = useState(user?.email ?? '');
   const [attendeePhone, setAttendeePhone] = useState('');
   const [selectedOfferId, setSelectedOfferId] = useState<string>('');
+  const [simulateDisconnect, setSimulateDisconnect] = useState(false);
+  const [pendingOrder, setPendingOrder] = useState<{
+    bookingId: string;
+    orderId: string;
+    paymentId: string;
+  } | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const { showToast } = useToast();
@@ -60,18 +70,61 @@ export function BookModal({
     [activeRows]
   );
 
-  useEffect(() => {
+  const refreshSeatMap = () => {
     eventsApi
       .getById(event.id)
       .then((res) => {
-        if (res.event.bookedSeats) {
-          setBookedSeats(new Set(res.event.bookedSeats));
-        }
+        const taken = new Set([
+          ...(res.event.bookedSeats ?? []),
+          ...(res.event.heldSeats ?? []),
+        ]);
+        setBookedSeats(taken);
       })
       .catch(() => {
         // Keep passed bookedSeats
       });
+  };
+
+  useEffect(() => {
+    refreshSeatMap();
+    const socket = getRealtimeSocket();
+    if (!socket) return;
+
+    socket.emit('subscribe_event', event.id);
+    const onSeatUpdate = (payload: {
+      eventId: string;
+      bookedSeats?: string[];
+      heldSeats?: string[];
+    }) => {
+      if (payload.eventId !== event.id) return;
+      setBookedSeats(
+        new Set([...(payload.bookedSeats ?? []), ...(payload.heldSeats ?? [])])
+      );
+    };
+    socket.on('seat:availability_changed', onSeatUpdate);
+
+    return () => {
+      socket.emit('unsubscribe_event', event.id);
+      socket.off('seat:availability_changed', onSeatUpdate);
+    };
   }, [event.id]);
+
+  useEffect(() => {
+    if (!activeHold) {
+      setSecondsLeft(0);
+      return;
+    }
+    const updateRemaining = () => {
+      const diff = Math.max(
+        0,
+        Math.floor((new Date(activeHold.expiresAt).getTime() - Date.now()) / 1000)
+      );
+      setSecondsLeft(diff);
+    };
+    updateRemaining();
+    const timer = window.setInterval(updateRemaining, 1000);
+    return () => window.clearInterval(timer);
+  }, [activeHold]);
 
   const openGridSeats = useMemo(
     () => allGridSeats.filter((s) => !bookedSeats.has(s)),
@@ -135,6 +188,22 @@ export function BookModal({
   const discount = selectedOffer ? selectedOffer.discountPercent : 0;
   const total = unitPrice * tickets * ((100 - discount) / 100);
 
+  const releaseCurrentHold = async () => {
+    if (!activeHold) return;
+    const holdId = activeHold.id;
+    setActiveHold(null);
+    try {
+      await holdsApi.release(holdId);
+    } catch {
+      // Hold may already be expired/converted
+    }
+  };
+
+  const handleModalClose = () => {
+    void releaseCurrentHold();
+    onClose();
+  };
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (step === 1) {
@@ -143,31 +212,154 @@ export function BookModal({
         return;
       }
       setError(null);
-      setStep(2);
+      setSubmitting(true);
+      try {
+        const holdRes = await holdsApi.createForEvent(event.id, {
+          ...(selectedSeats.length === tickets ? { seatLabels: selectedSeats } : {}),
+          tickets,
+        });
+        setActiveHold(holdRes.hold);
+        setIdempotencyKey(crypto.randomUUID());
+        setStep(2);
+      } catch (err) {
+        const msg =
+          err instanceof ApiClientError
+            ? err.message
+            : 'Unable to reserve seats. Please retry.';
+        setError(msg);
+        showToast(msg, 'error');
+        refreshSeatMap();
+      } finally {
+        setSubmitting(false);
+      }
       return;
     }
     setError(null);
     setSubmitting(true);
     try {
-      const res = await eventsApi.book(event.id, {
-        tickets,
-        ...(selectedSeats.length === tickets ? { seatNumbers: selectedSeats } : {}),
+      const payload = {
         attendeeName: attendeeName.trim() || undefined,
         attendeeEmail: attendeeEmail.trim() || undefined,
         attendeePhone: attendeePhone.trim() || undefined,
         ...(selectedOfferId ? { offerId: selectedOfferId } : {}),
-      });
+      };
+      let confirmedBooking: Booking;
+      if (activeHold) {
+        try {
+          const orderRes = await paymentsApi.createOrder({
+            holdId: activeHold.id,
+            ...payload,
+          });
+          if (orderRes.gateway.sandboxMode) {
+            const providerPaymentId = `pay_sbx_${crypto.randomUUID().slice(0, 12)}`;
+            if (simulateDisconnect && !pendingOrder) {
+              setPendingOrder({
+                bookingId: orderRes.booking.id,
+                orderId: orderRes.gateway.orderId,
+                paymentId: providerPaymentId,
+              });
+              showToast(
+                `Order ${orderRes.gateway.orderId} is PAYMENT_PENDING. Click "Recover Order Status" to complete confirmation.`,
+                'info'
+              );
+              setSubmitting(false);
+              return;
+            }
+            const signRes = await paymentsApi.sandboxSign({
+              providerOrderId: orderRes.gateway.orderId,
+              providerPaymentId,
+            });
+            const verifyRes = await paymentsApi.verify({
+              bookingId: orderRes.booking.id,
+              providerOrderId: orderRes.gateway.orderId,
+              providerPaymentId,
+              signature: signRes.signature,
+            });
+            confirmedBooking = verifyRes.booking;
+          } else {
+            const statusRes = await paymentsApi.getStatus(orderRes.gateway.orderId);
+            confirmedBooking = statusRes.booking;
+          }
+        } catch (payErr) {
+          if (payErr instanceof ApiClientError && payErr.status === 404) {
+            const fallbackRes = await holdsApi.confirm(
+              activeHold.id,
+              payload,
+              idempotencyKey || undefined
+            );
+            confirmedBooking = fallbackRes.booking;
+          } else {
+            throw payErr;
+          }
+        }
+      } else {
+        const directRes = await eventsApi.book(
+          event.id,
+          {
+            tickets,
+            ...(selectedSeats.length === tickets ? { seatNumbers: selectedSeats } : {}),
+            ...payload,
+          },
+          idempotencyKey || undefined
+        );
+        confirmedBooking = directRes.booking;
+      }
+
+      setActiveHold(null);
       await refreshNotifications();
       showToast(
-        `Booked ${tickets} ticket(s)! Ref: ${res.booking.bookingReference}`,
+        `Booked ${tickets} ticket(s)! Ref: ${confirmedBooking.bookingReference}`,
         'success'
       );
-      onSuccess(res.booking);
+      onSuccess(confirmedBooking);
     } catch (err) {
       const msg =
         err instanceof ApiClientError
           ? err.message
           : 'Unable to complete booking.';
+      if (err instanceof ApiClientError && err.code === 'HOLD_EXPIRED') {
+        setActiveHold(null);
+        setStep(1);
+        refreshSeatMap();
+      }
+      setError(msg);
+      showToast(msg, 'error');
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const handleRecoverPendingOrder = async () => {
+    if (!pendingOrder) return;
+    setSubmitting(true);
+    setError(null);
+    try {
+      const statusBefore = await paymentsApi.getStatus(pendingOrder.orderId);
+      let finalBooking = statusBefore.booking;
+      if (statusBefore.payment.status !== 'CAPTURED') {
+        const signRes = await paymentsApi.sandboxSign({
+          providerOrderId: pendingOrder.orderId,
+          providerPaymentId: pendingOrder.paymentId,
+        });
+        const verified = await paymentsApi.verify({
+          bookingId: pendingOrder.bookingId,
+          providerOrderId: pendingOrder.orderId,
+          providerPaymentId: pendingOrder.paymentId,
+          signature: signRes.signature,
+        });
+        finalBooking = verified.booking;
+      }
+      setPendingOrder(null);
+      setActiveHold(null);
+      await refreshNotifications();
+      showToast(
+        `Recovered & confirmed order! Ref: ${finalBooking.bookingReference}`,
+        'success'
+      );
+      onSuccess(finalBooking);
+    } catch (err) {
+      const msg =
+        err instanceof ApiClientError ? err.message : 'Order recovery failed.';
       setError(msg);
       showToast(msg, 'error');
     } finally {
@@ -193,13 +385,25 @@ export function BookModal({
           </div>
           <button
             type="button"
-            onClick={onClose}
+            onClick={handleModalClose}
             className="p-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-slate-800"
             aria-label="Close booking modal"
           >
             <X className="w-5 h-5" />
           </button>
         </div>
+
+        {step === 2 && activeHold && (
+          <div className="flex items-center justify-between rounded-xl border border-amber-500/30 bg-amber-500/10 px-3.5 py-2 text-xs text-amber-300">
+            <span>
+              Seats reserved temporarily — complete checkout before timer expires.
+            </span>
+            <span className="font-mono font-bold">
+              {String(Math.floor(secondsLeft / 60)).padStart(2, '0')}:
+              {String(secondsLeft % 60).padStart(2, '0')}
+            </span>
+          </div>
+        )}
 
         <form onSubmit={handleSubmit} className="space-y-4">
           {step === 1 ? (
@@ -421,6 +625,35 @@ export function BookModal({
                   <span>{formatCurrency(total)}</span>
                 </div>
               </div>
+
+              {activeHold && (
+                <div className="rounded-xl border border-indigo-500/25 bg-indigo-500/5 px-3.5 py-2.5 text-xs space-y-2">
+                  <label className="flex items-center gap-2 text-slate-300 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={simulateDisconnect}
+                      onChange={(e) => setSimulateDisconnect(e.target.checked)}
+                      className="rounded border-slate-700 bg-slate-950 text-indigo-500"
+                    />
+                    <span>Test disconnect recovery (pause at PAYMENT_PENDING)</span>
+                  </label>
+                  {pendingOrder && (
+                    <div className="flex items-center justify-between gap-2 pt-1">
+                      <span className="font-mono text-[11px] text-amber-300 truncate">
+                        Order: {pendingOrder.orderId}
+                      </span>
+                      <button
+                        type="button"
+                        disabled={submitting}
+                        onClick={handleRecoverPendingOrder}
+                        className="px-3 py-1 rounded-lg bg-amber-500/20 border border-amber-500/40 text-amber-200 font-semibold hover:bg-amber-500/30 shrink-0"
+                      >
+                        Recover Order Status
+                      </button>
+                    </div>
+                  )}
+                </div>
+              )}
             </>
           )}
 
@@ -435,23 +668,29 @@ export function BookModal({
               <>
                 <button
                   type="button"
-                  onClick={onClose}
+                  onClick={handleModalClose}
                   className="flex-1 py-2.5 rounded-xl border border-slate-700 text-sm font-medium text-slate-300 hover:bg-slate-800"
                 >
                   Cancel
                 </button>
                 <button
                   type="submit"
-                  className="flex-1 py-2.5 rounded-xl bg-gradient-to-r from-indigo-600 to-violet-600 hover:from-indigo-500 hover:to-violet-500 text-sm font-semibold text-white inline-flex items-center justify-center gap-2"
+                  disabled={submitting}
+                  className="flex-1 py-2.5 rounded-xl bg-gradient-to-r from-indigo-600 to-violet-600 hover:from-indigo-500 hover:to-violet-500 disabled:opacity-60 text-sm font-semibold text-white inline-flex items-center justify-center gap-2"
                 >
-                  Review &amp; Offers <ArrowRight className="w-4 h-4" />
+                  {submitting ? 'Reserving...' : 'Review & Offers'}{' '}
+                  <ArrowRight className="w-4 h-4" />
                 </button>
               </>
             ) : (
               <>
                 <button
                   type="button"
-                  onClick={() => setStep(1)}
+                  onClick={() => {
+                    void releaseCurrentHold();
+                    setStep(1);
+                    refreshSeatMap();
+                  }}
                   className="px-4 py-2.5 rounded-xl border border-slate-700 text-sm font-medium text-slate-300 hover:bg-slate-800 inline-flex items-center gap-1.5"
                 >
                   <ArrowLeft className="w-4 h-4" /> Back

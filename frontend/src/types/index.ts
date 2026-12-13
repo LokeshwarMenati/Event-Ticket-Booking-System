@@ -10,7 +10,25 @@ export type EventCategory =
   | 'FESTIVAL'
   | 'OTHER';
 
-export type BookingStatus = 'CONFIRMED' | 'CANCELLED';
+export type BookingStatus =
+  | 'PENDING'
+  | 'RESERVED'
+  | 'PAYMENT_PENDING'
+  | 'CONFIRMED'
+  | 'PAYMENT_FAILED'
+  | 'RESERVATION_EXPIRED'
+  | 'CANCELLED'
+  | 'REFUND_PENDING'
+  | 'REFUNDED';
+
+export interface SeatHold {
+  id: string;
+  eventId: string;
+  seatCount: number;
+  status: 'ACTIVE' | 'CONVERTED' | 'EXPIRED' | 'RELEASED';
+  expiresAt: string;
+  items?: Array<{ id: string; seatLabel: string }>;
+}
 
 export type NotificationType =
   | 'BOOKING_CONFIRMED'
@@ -24,7 +42,16 @@ export interface User {
   name: string;
   email: string;
   role: Role;
+  emailVerified?: boolean;
   createdAt: string;
+}
+
+export interface Venue {
+  id: string;
+  name: string;
+  city: string;
+  address?: string | null;
+  totalCapacity: number;
 }
 
 export interface Offer {
@@ -51,6 +78,7 @@ export interface EventItem {
   name: string;
   description?: string | null;
   venue: string;
+  venueId?: string | null;
   category: EventCategory;
   dateTime: string;
   ticketPrice: string | number;
@@ -59,6 +87,7 @@ export interface EventItem {
   imageUrl?: string | null;
   activeOffers?: Offer[];
   bookedSeats?: string[];
+  heldSeats?: string[];
   isWishlisted?: boolean;
   isSubscribed?: boolean;
 }

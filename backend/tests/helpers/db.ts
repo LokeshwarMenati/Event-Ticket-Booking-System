@@ -20,12 +20,28 @@ export const testPrisma = new PrismaClient({
 export async function resetDatabase(): Promise<void> {
   await testPrisma.$executeRawUnsafe(`
     TRUNCATE TABLE
+      outbox_events,
+      payment_webhook_events,
+      refunds,
+      payments,
+      idempotency_keys,
+      tickets,
+      booking_items,
+      seat_hold_items,
+      seat_holds,
+      seats,
+      audit_logs,
+      email_verification_tokens,
+      password_reset_tokens,
+      refresh_tokens,
+      sessions,
       notifications,
       event_subscriptions,
       wishlists,
       bookings,
       offers,
       events,
+      venues,
       users
     RESTART IDENTITY CASCADE;
   `);

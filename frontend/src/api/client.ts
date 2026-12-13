@@ -4,7 +4,9 @@ import {
   EventItem,
   NotificationItem,
   Offer,
+  SeatHold,
   User,
+  Venue,
   WishlistItem,
 } from '../types';
 
@@ -22,9 +24,54 @@ export class ApiClientError extends Error {
   }
 }
 
+function getCookieValue(name: string): string | undefined {
+  if (typeof document === 'undefined' || !document.cookie) return undefined;
+  const match = document.cookie
+    .split('; ')
+    .find((row) => row.startsWith(`${name}=`));
+  return match ? decodeURIComponent(match.split('=').slice(1).join('=')) : undefined;
+}
+
+let inFlightRefresh: Promise<string | null> | null = null;
+
+async function trySilentRefresh(): Promise<string | null> {
+  if (inFlightRefresh) return inFlightRefresh;
+  inFlightRefresh = (async () => {
+    try {
+      const csrf = getCookieValue('eventora_csrf');
+      const headers: Record<string, string> = {};
+      if (csrf) headers['x-csrf-token'] = csrf;
+
+      const res = await fetch(`${API_BASE}/auth/refresh`, {
+        method: 'POST',
+        credentials: 'include',
+        headers,
+      });
+      if (!res.ok) {
+        localStorage.removeItem('eventora_token');
+        return null;
+      }
+      const data = await res.json().catch(() => ({}));
+      if (data?.token) {
+        localStorage.setItem('eventora_token', data.token);
+        return data.token as string;
+      }
+      return null;
+    } catch {
+      return null;
+    } finally {
+      inFlightRefresh = null;
+    }
+  })();
+  return inFlightRefresh;
+}
+
+const SKIP_REFRESH_PATHS = ['/auth/login', '/auth/register', '/auth/refresh', '/auth/logout'];
+
 async function apiFetch<T>(
   path: string,
-  options: RequestInit = {}
+  options: RequestInit = {},
+  hasRetried = false
 ): Promise<T> {
   const token = localStorage.getItem('eventora_token');
   const headers: Record<string, string> = {
@@ -36,10 +83,30 @@ async function apiFetch<T>(
     headers.Authorization = `Bearer ${token}`;
   }
 
+  const method = (options.method || 'GET').toUpperCase();
+  if (method !== 'GET' && method !== 'HEAD') {
+    const csrf = getCookieValue('eventora_csrf');
+    if (csrf) {
+      headers['x-csrf-token'] = csrf;
+    }
+  }
+
   const res = await fetch(`${API_BASE}${path}`, {
     ...options,
+    credentials: 'include',
     headers,
   });
+
+  if (
+    res.status === 401 &&
+    !hasRetried &&
+    !SKIP_REFRESH_PATHS.some((p) => path.startsWith(p))
+  ) {
+    const newToken = await trySilentRefresh();
+    if (newToken) {
+      return apiFetch<T>(path, options, true);
+    }
+  }
 
   const data = await res.json().catch(() => ({}));
   if (!res.ok) {
@@ -59,6 +126,33 @@ export const authApi = {
     }),
   login: (body: { email: string; password: string }) =>
     apiFetch<{ user: User; token: string }>('/auth/login', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  refresh: () =>
+    apiFetch<{ token: string }>('/auth/refresh', {
+      method: 'POST',
+    }),
+  logout: () =>
+    apiFetch<{ message: string }>('/auth/logout', {
+      method: 'POST',
+    }),
+  forgotPassword: (body: { email: string }) =>
+    apiFetch<{ message: string }>('/auth/forgot-password', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  resetPassword: (body: { token: string; newPassword: string }) =>
+    apiFetch<{ message: string }>('/auth/reset-password', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  requestEmailVerification: () =>
+    apiFetch<{ message: string }>('/auth/verify-email/request', {
+      method: 'POST',
+    }),
+  verifyEmail: (body: { token: string }) =>
+    apiFetch<{ message: string }>('/auth/verify-email', {
       method: 'POST',
       body: JSON.stringify(body),
     }),
@@ -114,10 +208,12 @@ export const eventsApi = {
       attendeeName?: string;
       attendeeEmail?: string;
       attendeePhone?: string;
-    }
+    },
+    idempotencyKey?: string
   ) =>
     apiFetch<{ booking: Booking }>(`/events/${id}/book`, {
       method: 'POST',
+      headers: idempotencyKey ? { 'Idempotency-Key': idempotencyKey } : undefined,
       body: JSON.stringify(body),
     }),
   addSeats: (id: string, seats: number) =>
@@ -196,4 +292,113 @@ export const notificationsApi = {
 
 export const adminApi = {
   getStats: () => apiFetch<{ stats: AdminStats }>('/admin/stats'),
+};
+
+export const holdsApi = {
+  createForEvent: (
+    eventId: string,
+    body: { seatLabels?: string[]; tickets?: number }
+  ) =>
+    apiFetch<{ hold: SeatHold }>(`/events/${eventId}/holds`, {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  release: (holdId: string) =>
+    apiFetch<{ hold: SeatHold }>(`/holds/${holdId}`, {
+      method: 'DELETE',
+    }),
+  confirm: (
+    holdId: string,
+    body: {
+      offerId?: string;
+      attendeeName?: string;
+      attendeeEmail?: string;
+      attendeePhone?: string;
+    },
+    idempotencyKey?: string
+  ) =>
+    apiFetch<{ booking: Booking }>(`/holds/${holdId}/confirm`, {
+      method: 'POST',
+      headers: idempotencyKey ? { 'Idempotency-Key': idempotencyKey } : undefined,
+      body: JSON.stringify(body),
+    }),
+  listMine: () => apiFetch<{ holds: SeatHold[] }>('/holds/me'),
+};
+
+export const ticketsApi = {
+  getMine: () =>
+    apiFetch<{
+      tickets: Array<{
+        id: string;
+        bookingId: string;
+        ticketCode: string;
+        seatLabel?: string | null;
+        status: string;
+        qrPayload: string;
+        issuedAt: string;
+        event: EventItem;
+        booking: { id: string; bookingReference: string; status: string };
+      }>;
+    }>('/tickets/me'),
+};
+
+export const venuesApi = {
+  list: () => apiFetch<{ venues: Venue[] }>('/venues'),
+  create: (body: {
+    name: string;
+    city: string;
+    address?: string;
+    totalCapacity: number;
+  }) =>
+    apiFetch<{ venue: Venue }>('/venues', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+};
+
+export const paymentsApi = {
+  createOrder: (body: {
+    holdId: string;
+    offerId?: string;
+    attendeeName?: string;
+    attendeeEmail?: string;
+    attendeePhone?: string;
+  }) =>
+    apiFetch<{
+      booking: Booking;
+      payment: { id: string; providerOrderId: string; amount: string | number; status: string };
+      gateway: {
+        provider: string;
+        orderId: string;
+        amountInMinorUnits: number;
+        currency: string;
+        sandboxMode: boolean;
+      };
+    }>('/payments/orders', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  sandboxSign: (body: { providerOrderId: string; providerPaymentId: string }) =>
+    apiFetch<{ signature: string }>('/payments/sandbox-sign', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  verify: (body: {
+    bookingId: string;
+    providerOrderId: string;
+    providerPaymentId: string;
+    signature: string;
+  }) =>
+    apiFetch<{ booking: Booking; payment: unknown; alreadyConfirmed?: boolean }>(
+      '/payments/verify',
+      {
+        method: 'POST',
+        body: JSON.stringify(body),
+      }
+    ),
+  getStatus: (orderId: string) =>
+    apiFetch<{
+      payment: { status: string; providerOrderId: string };
+      booking: Booking;
+    }>(`/payments/${orderId}/status`),
 };

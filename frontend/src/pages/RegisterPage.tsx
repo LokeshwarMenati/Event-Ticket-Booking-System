@@ -1,34 +1,49 @@
 import { useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
+import { useForm } from 'react-hook-form';
+import { zodResolver } from '@hookform/resolvers/zod';
+import { z } from 'zod';
 import { UserPlus } from 'lucide-react';
 import { ApiClientError } from '../api/client';
 import { useAuth } from '../context/AuthContext';
 import { useToast } from '../context/ToastContext';
 
+const registerFormSchema = z.object({
+  name: z.string().trim().min(2, 'Name must be at least 2 characters').max(100),
+  email: z.string().trim().email('Please enter a valid email address'),
+  password: z
+    .string()
+    .min(8, 'Password must be at least 8 characters')
+    .max(128),
+});
+
+type RegisterFormValues = z.infer<typeof registerFormSchema>;
+
 export function RegisterPage() {
-  const [name, setName] = useState('');
-  const [email, setEmail] = useState('');
-  const [password, setPassword] = useState('');
-  const [error, setError] = useState<string | null>(null);
-  const [loading, setLoading] = useState(false);
-  const { register } = useAuth();
+  const [serverError, setServerError] = useState<string | null>(null);
+  const { register: registerUser } = useAuth();
   const { showToast } = useToast();
   const navigate = useNavigate();
 
-  const handleSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setError(null);
-    setLoading(true);
+  const {
+    register,
+    handleSubmit,
+    formState: { errors, isSubmitting },
+  } = useForm<RegisterFormValues>({
+    resolver: zodResolver(registerFormSchema),
+    defaultValues: { name: '', email: '', password: '' },
+  });
+
+  const onSubmit = async (values: RegisterFormValues) => {
+    setServerError(null);
     try {
-      await register(name, email, password);
+      await registerUser(values.name, values.email, values.password);
       showToast('Account created! Welcome to Eventora.', 'success');
       navigate('/events');
     } catch (err) {
       const msg =
         err instanceof ApiClientError ? err.message : 'Registration failed.';
-      setError(msg);
-    } finally {
-      setLoading(false);
+      setServerError(msg);
     }
   };
 
@@ -44,7 +59,7 @@ export function RegisterPage() {
           </p>
         </div>
 
-        <form onSubmit={handleSubmit} className="space-y-4">
+        <form onSubmit={handleSubmit(onSubmit)} className="space-y-4" noValidate>
           <div>
             <label
               htmlFor="reg-name"
@@ -55,13 +70,13 @@ export function RegisterPage() {
             <input
               id="reg-name"
               type="text"
-              minLength={2}
-              value={name}
-              onChange={(e) => setName(e.target.value)}
               placeholder="Aarav Sharma"
               className="w-full rounded-xl border border-slate-700 bg-slate-950 px-3.5 py-2.5 text-white focus:border-indigo-500 focus:outline-none"
-              required
+              {...register('name')}
             />
+            {errors.name && (
+              <p className="text-xs text-rose-400 mt-1">{errors.name.message}</p>
+            )}
           </div>
 
           <div>
@@ -74,12 +89,13 @@ export function RegisterPage() {
             <input
               id="reg-email"
               type="email"
-              value={email}
-              onChange={(e) => setEmail(e.target.value)}
               placeholder="you@example.com"
               className="w-full rounded-xl border border-slate-700 bg-slate-950 px-3.5 py-2.5 text-white focus:border-indigo-500 focus:outline-none"
-              required
+              {...register('email')}
             />
+            {errors.email && (
+              <p className="text-xs text-rose-400 mt-1">{errors.email.message}</p>
+            )}
           </div>
 
           <div>
@@ -92,28 +108,28 @@ export function RegisterPage() {
             <input
               id="reg-password"
               type="password"
-              minLength={8}
-              value={password}
-              onChange={(e) => setPassword(e.target.value)}
               placeholder="••••••••"
               className="w-full rounded-xl border border-slate-700 bg-slate-950 px-3.5 py-2.5 text-white focus:border-indigo-500 focus:outline-none"
-              required
+              {...register('password')}
             />
+            {errors.password && (
+              <p className="text-xs text-rose-400 mt-1">{errors.password.message}</p>
+            )}
           </div>
 
-          {error && (
+          {serverError && (
             <p className="text-sm text-rose-400 bg-rose-500/10 border border-rose-500/30 rounded-xl px-3.5 py-2">
-              {error}
+              {serverError}
             </p>
           )}
 
           <button
             type="submit"
-            disabled={loading}
+            disabled={isSubmitting}
             className="w-full py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-500 disabled:opacity-60 font-semibold text-white inline-flex items-center justify-center gap-2 transition"
           >
             <UserPlus className="w-4 h-4" />
-            {loading ? 'Creating account...' : 'Create Account'}
+            {isSubmitting ? 'Creating account...' : 'Create Account'}
           </button>
         </form>
 

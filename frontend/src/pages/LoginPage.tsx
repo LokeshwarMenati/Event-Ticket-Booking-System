@@ -1,39 +1,96 @@
 import { useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
-import { LogIn, ShieldCheck, User as UserIcon } from 'lucide-react';
-import { ApiClientError } from '../api/client';
+import { useForm } from 'react-hook-form';
+import { zodResolver } from '@hookform/resolvers/zod';
+import { z } from 'zod';
+import { KeyRound, LogIn, ShieldCheck, User as UserIcon } from 'lucide-react';
+import { ApiClientError, authApi } from '../api/client';
 import { useAuth } from '../context/AuthContext';
 import { useToast } from '../context/ToastContext';
 
+const loginFormSchema = z.object({
+  email: z.string().trim().email('Please enter a valid email address'),
+  password: z.string().min(1, 'Password is required'),
+});
+
+type LoginFormValues = z.infer<typeof loginFormSchema>;
+
 export function LoginPage() {
-  const [email, setEmail] = useState('');
-  const [password, setPassword] = useState('');
-  const [error, setError] = useState<string | null>(null);
-  const [loading, setLoading] = useState(false);
+  const [serverError, setServerError] = useState<string | null>(null);
+  const [demoLoading, setDemoLoading] = useState(false);
+  const [showResetPanel, setShowResetPanel] = useState(false);
+  const [forgotEmail, setForgotEmail] = useState('');
+  const [resetToken, setResetToken] = useState('');
+  const [newPassword, setNewPassword] = useState('');
+  const [resetBusy, setResetBusy] = useState(false);
   const { login } = useAuth();
   const { showToast } = useToast();
   const navigate = useNavigate();
 
+  const {
+    register,
+    handleSubmit,
+    formState: { errors, isSubmitting },
+  } = useForm<LoginFormValues>({
+    resolver: zodResolver(loginFormSchema),
+    defaultValues: { email: '', password: '' },
+  });
+
   const performLogin = async (loginEmail: string, loginPassword: string) => {
-    setError(null);
-    setLoading(true);
+    setServerError(null);
     try {
       const user = await login(loginEmail, loginPassword);
       showToast(`Welcome back, ${user.name}!`, 'success');
       navigate(user.role === 'ADMIN' ? '/admin' : '/events');
     } catch (err) {
-      const msg =
-        err instanceof ApiClientError ? err.message : 'Login failed.';
-      setError(msg);
-    } finally {
-      setLoading(false);
+      const msg = err instanceof ApiClientError ? err.message : 'Login failed.';
+      setServerError(msg);
     }
   };
 
-  const handleSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    await performLogin(email, password);
+  const onSubmit = async (values: LoginFormValues) => {
+    await performLogin(values.email, values.password);
   };
+
+  const handleDemoLogin = async (email: string, password: string) => {
+    setDemoLoading(true);
+    try {
+      await performLogin(email, password);
+    } finally {
+      setDemoLoading(false);
+    }
+  };
+
+  const handleRequestReset = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setResetBusy(true);
+    try {
+      const res = await authApi.forgotPassword({ email: forgotEmail });
+      showToast(res.message, 'info');
+    } catch (err) {
+      showToast(err instanceof ApiClientError ? err.message : 'Request failed.', 'error');
+    } finally {
+      setResetBusy(false);
+    }
+  };
+
+  const handleConfirmReset = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setResetBusy(true);
+    try {
+      const res = await authApi.resetPassword({ token: resetToken, newPassword });
+      showToast(res.message, 'success');
+      setShowResetPanel(false);
+      setResetToken('');
+      setNewPassword('');
+    } catch (err) {
+      showToast(err instanceof ApiClientError ? err.message : 'Reset failed.', 'error');
+    } finally {
+      setResetBusy(false);
+    }
+  };
+
+  const busy = isSubmitting || demoLoading;
 
   return (
     <div className="max-w-md mx-auto py-10 space-y-5">
@@ -47,7 +104,7 @@ export function LoginPage() {
           </p>
         </div>
 
-        <form onSubmit={handleSubmit} className="space-y-4">
+        <form onSubmit={handleSubmit(onSubmit)} className="space-y-4" noValidate>
           <div>
             <label
               htmlFor="login-email"
@@ -58,12 +115,13 @@ export function LoginPage() {
             <input
               id="login-email"
               type="email"
-              value={email}
-              onChange={(e) => setEmail(e.target.value)}
               placeholder="you@example.com"
               className="w-full rounded-xl border border-slate-700 bg-slate-950/90 px-3.5 py-2.5 text-white focus:border-indigo-500 focus:outline-none"
-              required
+              {...register('email')}
             />
+            {errors.email && (
+              <p className="text-xs text-rose-400 mt-1">{errors.email.message}</p>
+            )}
           </div>
 
           <div>
@@ -76,29 +134,100 @@ export function LoginPage() {
             <input
               id="login-password"
               type="password"
-              value={password}
-              onChange={(e) => setPassword(e.target.value)}
               placeholder="••••••••"
               className="w-full rounded-xl border border-slate-700 bg-slate-950/90 px-3.5 py-2.5 text-white focus:border-indigo-500 focus:outline-none"
-              required
+              {...register('password')}
             />
+            {errors.password && (
+              <p className="text-xs text-rose-400 mt-1">{errors.password.message}</p>
+            )}
           </div>
 
-          {error && (
+          {serverError && (
             <p className="text-sm text-rose-400 bg-rose-500/10 border border-rose-500/30 rounded-xl px-3.5 py-2">
-              {error}
+              {serverError}
             </p>
           )}
 
           <button
             type="submit"
-            disabled={loading}
+            disabled={busy}
             className="w-full py-2.5 rounded-xl bg-gradient-to-r from-indigo-600 to-violet-600 hover:from-indigo-500 hover:to-violet-500 disabled:opacity-60 font-semibold text-white inline-flex items-center justify-center gap-2 shadow-lg shadow-indigo-600/20 transition"
           >
             <LogIn className="w-4 h-4" />
-            {loading ? 'Signing in...' : 'Sign In'}
+            {busy ? 'Signing in...' : 'Sign In'}
           </button>
+
+          <div className="text-right">
+            <button
+              type="button"
+              onClick={() => setShowResetPanel((v) => !v)}
+              className="text-xs text-indigo-400 hover:text-indigo-300 inline-flex items-center gap-1"
+            >
+              <KeyRound className="w-3 h-3" />
+              {showResetPanel ? 'Hide password reset' : 'Forgot password?'}
+            </button>
+          </div>
         </form>
+
+        {showResetPanel && (
+          <div className="rounded-2xl border border-slate-800 bg-slate-950/75 p-4 space-y-4">
+            <form onSubmit={handleRequestReset} className="space-y-2.5">
+              <p className="text-xs font-semibold text-slate-300">
+                1. Request Password Reset
+              </p>
+              <div className="flex gap-2">
+                <input
+                  type="email"
+                  required
+                  value={forgotEmail}
+                  onChange={(e) => setForgotEmail(e.target.value)}
+                  placeholder="Account email"
+                  className="flex-1 rounded-xl border border-slate-700 bg-slate-900 px-3 py-2 text-xs text-white focus:border-indigo-500 focus:outline-none"
+                />
+                <button
+                  type="submit"
+                  disabled={resetBusy}
+                  className="px-3 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-xs font-semibold text-white"
+                >
+                  Send
+                </button>
+              </div>
+            </form>
+
+            <form onSubmit={handleConfirmReset} className="space-y-2.5 pt-3 border-t border-slate-800">
+              <p className="text-xs font-semibold text-slate-300">
+                2. Apply Reset Token
+              </p>
+              <input
+                type="text"
+                required
+                value={resetToken}
+                onChange={(e) => setResetToken(e.target.value)}
+                placeholder="Paste reset token"
+                className="w-full rounded-xl border border-slate-700 bg-slate-900 px-3 py-2 text-xs text-white focus:border-indigo-500 focus:outline-none"
+              />
+              <div className="flex gap-2">
+                <input
+                  type="password"
+                  required
+                  minLength={6}
+                  value={newPassword}
+                  onChange={(e) => setNewPassword(e.target.value)}
+                  placeholder="New password"
+                  className="flex-1 rounded-xl border border-slate-700 bg-slate-900 px-3 py-2 text-xs text-white focus:border-indigo-500 focus:outline-none"
+                />
+                <button
+                  type="submit"
+                  disabled={resetBusy}
+                  className="px-3 py-2 rounded-xl border border-emerald-500/40 bg-emerald-500/15 text-xs font-semibold text-emerald-300 hover:bg-emerald-500/25"
+                >
+                  Reset
+                </button>
+              </div>
+            </form>
+          </div>
+        )}
 
         <div className="pt-4 border-t border-slate-800/80 space-y-2.5">
           <p className="text-xs font-medium text-slate-400 text-center">
@@ -107,18 +236,16 @@ export function LoginPage() {
           <div className="grid grid-cols-2 gap-2.5">
             <button
               type="button"
-              disabled={loading}
-              onClick={() => performLogin('demo@eventora.dev', 'DemoUser123!')}
+              disabled={busy}
+              onClick={() => handleDemoLogin('demo@eventora.dev', 'DemoUser123!')}
               className="px-3 py-2 rounded-xl border border-slate-700 bg-slate-950/70 hover:bg-slate-800 text-xs font-medium text-slate-200 inline-flex items-center justify-center gap-1.5 transition"
             >
               <UserIcon className="w-3.5 h-3.5 text-indigo-400" /> Demo User
             </button>
             <button
               type="button"
-              disabled={loading}
-              onClick={() =>
-                performLogin('admin@eventora.dev', 'AdminPassword123!')
-              }
+              disabled={busy}
+              onClick={() => handleDemoLogin('admin@eventora.dev', 'AdminPassword123!')}
               className="px-3 py-2 rounded-xl border border-amber-500/30 bg-amber-500/10 hover:bg-amber-500/20 text-xs font-medium text-amber-200 inline-flex items-center justify-center gap-1.5 transition"
             >
               <ShieldCheck className="w-3.5 h-3.5 text-amber-400" /> Demo Admin

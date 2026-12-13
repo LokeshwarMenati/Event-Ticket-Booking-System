@@ -1,19 +1,8 @@
-import { createContext, useContext, useEffect, useState, ReactNode } from 'react';
-
-type Theme = 'dark' | 'light';
-
-interface ThemeContextValue {
-  theme: Theme;
-  toggleTheme: () => void;
-}
-
-const ThemeContext = createContext<ThemeContextValue | undefined>(undefined);
+import { useEffect, ReactNode } from 'react';
+import { Theme, useThemeStore } from '../stores/themeStore';
 
 export function ThemeProvider({ children }: { children: ReactNode }) {
-  const [theme, setTheme] = useState<Theme>(() => {
-    const saved = localStorage.getItem('eventora_theme');
-    return saved === 'light' ? 'light' : 'dark';
-  });
+  const theme = useThemeStore((s) => s.theme);
 
   useEffect(() => {
     const root = document.documentElement;
@@ -22,17 +11,11 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
     localStorage.setItem('eventora_theme', theme);
   }, [theme]);
 
-  const toggleTheme = () => setTheme((t) => (t === 'dark' ? 'light' : 'dark'));
-
-  return (
-    <ThemeContext.Provider value={{ theme, toggleTheme }}>
-      {children}
-    </ThemeContext.Provider>
-  );
+  return <>{children}</>;
 }
 
-export function useTheme() {
-  const ctx = useContext(ThemeContext);
-  if (!ctx) throw new Error('useTheme must be used within ThemeProvider');
-  return ctx;
+export function useTheme(): { theme: Theme; toggleTheme: () => void } {
+  const theme = useThemeStore((s) => s.theme);
+  const toggleTheme = useThemeStore((s) => s.toggleTheme);
+  return { theme, toggleTheme };
 }

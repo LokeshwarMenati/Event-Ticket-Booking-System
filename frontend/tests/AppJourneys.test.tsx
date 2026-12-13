@@ -43,7 +43,8 @@ describe('Eventora Frontend User Journeys', () => {
     );
 
     const user = userEvent.setup();
-    await user.type(screen.getByLabelText(/email/i), 'aarav@test.com');
+    const emailInput = await screen.findByLabelText(/email/i);
+    await user.type(emailInput, 'aarav@test.com');
     await user.type(screen.getByLabelText(/password/i), 'Password123!');
     await user.click(screen.getByRole('button', { name: /sign in/i }));
 

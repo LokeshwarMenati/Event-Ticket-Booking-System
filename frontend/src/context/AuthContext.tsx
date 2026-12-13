@@ -66,6 +66,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   );
 
   const logout = useCallback(() => {
+    void authApi.logout().catch(() => {});
     localStorage.removeItem('eventora_token');
     setUser(null);
   }, []);

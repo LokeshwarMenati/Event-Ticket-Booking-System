@@ -2,10 +2,12 @@ import { Request, Response, NextFunction } from 'express';
 import { ZodError } from 'zod';
 import { Prisma } from '@prisma/client';
 import { AppError } from '../errors/AppError';
+import { logger } from '../infrastructure/observability/logger';
+import { reportExceptionToSentry } from '../infrastructure/observability/telemetry';
 
 export function errorHandler(
   err: unknown,
-  _req: Request,
+  req: Request,
   res: Response,
   _next: NextFunction
 ): void {
@@ -54,7 +56,15 @@ export function errorHandler(
     }
   }
 
-  console.error('Unhandled error:', err);
+  logger.error(
+    { err, requestId: req.requestId, method: req.method, path: req.originalUrl },
+    'Unhandled server error'
+  );
+  reportExceptionToSentry(err, {
+    requestId: req.requestId,
+    method: req.method,
+    path: req.originalUrl,
+  });
   res.status(500).json({
     error: {
       code: 'INTERNAL_SERVER_ERROR',
